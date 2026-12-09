@@ -1,10 +1,12 @@
+"""OneBot12 多账户连接、事件接收与动作协议适配。"""
+
 import asyncio
 import base64 as _base64
 import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Awaitable, Dict, List, Optional, Union
 
 from ErisPulse.Core import client, router
 from ErisPulse.Core.Bases import BaseConfig, BotAccountConfig
@@ -18,7 +20,7 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "4.6.2"
+__version__ = "4.6.3"
 
 # 软依赖的框架最低版本（运行时检测，仅提示不强制）
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
@@ -262,7 +264,7 @@ class OneBot12Adapter(BaseAdapter):
         """
         OneBot12 标准 API 动作实现（ApiDSL）
 
-        OneBot12 后端原生支持所有标准动作名，默认实现直接委托给 call_api。
+        标准动作名直接委托给 call_api，实际支持范围由后端决定。
 
         {!--< tips >!--}
         1. 所有标准动作（get_self_info/get_user_info/get_group_info 等）由后端原生支持
@@ -397,7 +399,29 @@ class OneBot12Adapter(BaseAdapter):
         def Sticker(self, file_id: str):
             return self.Raw_ob12([{"type": "onebot12_sticker", "data": {"file_id": file_id}}])
 
-        def Raw_ob12(self, message: Union[Dict, List[Dict]], **kwargs):
+        @staticmethod
+        def _message_params(
+            target_type: Optional[str],
+            target_id: Optional[str],
+            message: List[Dict],
+            /,
+            **params: Any,
+        ) -> Dict[str, Any]:
+            """{!--< internal-use >!--} 将 SDK 发送目标映射为 OB12 动作参数。"""
+            detail_type = "private" if target_type in ("user", "private") else target_type
+            params["detail_type"] = detail_type
+            params["message"] = message
+            target_key = {"private": "user_id", "group": "group_id", "channel": "channel_id"}.get(detail_type or "")
+            if target_key is not None:
+                params[target_key] = str(target_id) if target_id is not None else None
+            return params
+
+        def Raw_ob12(self, message: Union[Dict, List[Dict]], **kwargs: Any) -> asyncio.Task[Dict[str, Any]]:
+            """发送 OneBot12 消息段，频道发送须在 kwargs 中提供 guild_id。
+            :param message: [dict | list[dict]] 单个消息段或消息段列表。
+            :param kwargs: [Any] guild_id 与后端支持的扩展参数。
+            :return: [asyncio.Task] 等待后得到标准动作响应。
+            """
             if isinstance(message, dict):
                 message = [message]
 
@@ -425,16 +449,14 @@ class OneBot12Adapter(BaseAdapter):
 
             segments = self._apply_modifiers(message)
             self._reset_modifiers()
+            params = self._message_params(self._target_type, self._target_id, segments, **kwargs)
+            account_id = self.send_context.get("account_id")
 
             async def _do_send():
                 return await self._adapter.call_api(
                     endpoint="send_message",
-                    _account_id=self.send_context.get("account_id"),
-                    detail_type="private" if self._target_type == "user" else "group",
-                    user_id=self._target_id if self._target_type == "user" else None,
-                    group_id=self._target_id if self._target_type == "group" else None,
-                    content=segments,
-                    **kwargs,
+                    _account_id=account_id,
+                    **params,
                 )
 
             return asyncio.create_task(_do_send())
@@ -471,36 +493,32 @@ class OneBot12Adapter(BaseAdapter):
             target_ids: List[str],
             message: Union[str, List[Dict]],
             target_type: str = "user",
-        ):
-            tasks = []
-            for target_id in target_ids:
-                if isinstance(message, str):
-                    task = self._adapter.call_api(
-                        endpoint="send_message",
-                        _account_id=self.send_context.get("account_id"),
-                        detail_type=target_type,
-                        user_id=target_id if target_type == "user" else None,
-                        group_id=target_id if target_type == "group" else None,
-                        content=[{"type": "text", "data": {"text": message}}],
-                    )
-                else:
-                    task = self._adapter.call_api(
-                        endpoint="send_message",
-                        _account_id=self.send_context.get("account_id"),
-                        detail_type=target_type,
-                        user_id=target_id if target_type == "user" else None,
-                        group_id=target_id if target_type == "group" else None,
-                        content=message,
-                    )
-                tasks.append(task)
-            return tasks
+            **kwargs: Any,
+        ) -> List[Awaitable[Dict[str, Any]]]:
+            """构造批量发送协程，私聊目标 user/private 均使用 OB12 private。
+            :param target_ids: [list[str]] 目标 ID 列表。
+            :param message: [str | list[dict]] 文本或消息段列表。
+            :param target_type: [str] 目标类型，默认 user。
+            :param kwargs: [Any] 频道发送所需的 guild_id 与后端扩展参数。
+            :return: [list[Awaitable]] 调用方等待的发送协程列表。
+            """
+            segments = [{"type": "text", "data": {"text": message}}] if isinstance(message, str) else message
+            account_id = self.send_context.get("account_id")
+            return [
+                self._adapter.call_api(
+                    endpoint="send_message",
+                    _account_id=account_id,
+                    **self._message_params(target_type, target_id, segments, **kwargs),
+                )
+                for target_id in target_ids
+            ]
 
     class Request(RequestDSL):
         """
         OneBot12 请求操作 DSL
 
         用于处理好友请求和群请求（加群/邀请），提供接受和拒绝操作。
-        基于 OneBot12 标准的 handle_quick_request 动作。
+        委托后端扩展动作 handle_quick_request，该动作不属于 OneBot12 基线。
         """
 
         async def _do_accept(self, **kwargs) -> dict[str, Any]:
