@@ -246,6 +246,8 @@ class OneBot12Adapter(BaseAdapter):
     {!--< /tips >!--}
     """
 
+    min_sdk_version = "2.7.1"
+
     ConfigClass = OneBot12GlobalConfig
     AccountConfigClass = OneBot12AccountConfig
     I18nClass = OneBot12I18n
