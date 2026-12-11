@@ -22,7 +22,7 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "4.6.4"
+__version__ = "4.6.5"
 
 # 软依赖的框架最低版本（运行时检测，仅提示不强制）
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
@@ -57,7 +57,7 @@ def _forward_node_text(node: Dict) -> str:
 
 
 def _json_card_text(data: Dict) -> str:
-    """从 json 消息段的 data 字段提取可读文本（坑 4）。
+    """从 json 消息段的 data 字段提取可读文本。
 
     OneBot12 的 json 卡片没有统一 schema：常见来源（QQ 小程序/分享卡、
     音乐/视频分享、链接卡片）把标题放在 title/prompt/preview/desc/text/
@@ -589,7 +589,9 @@ class OneBot12Adapter(BaseAdapter):
             from importlib.metadata import version as _pkg_version
 
             raw = _pkg_version("ErisPulse")
-        except Exception:
+        except Exception as e:
+            # 框架未以分发包安装时取不到版本，跳过版本提示
+            self._get_logger().debug(f"读取框架版本失败，跳过版本提示: {e}")
             return
         try:
             if self._parse_version(raw) < MIN_FRAMEWORK_VERSION:
@@ -599,8 +601,9 @@ class OneBot12Adapter(BaseAdapter):
                     "（Api DSL / spawn_background 等特性），"
                     "部分功能可能不可用，建议升级框架"
                 )
-        except Exception:
-            pass
+        except Exception as e:
+            # 版本比较失败不阻断加载，仅放弃过低版本提示
+            self._get_logger().debug(f"框架版本比较失败，跳过版本提示: {e}")
 
     def _get_config_key(self) -> str:
         return "OneBotv12_Adapter"
@@ -742,8 +745,9 @@ class OneBot12Adapter(BaseAdapter):
             return
         try:
             await asyncio.wait_for(ws.close(), timeout=self.WS_CLOSE_TIMEOUT)
-        except Exception:
-            pass
+        except Exception as e:
+            # best-effort：连接可能已被对端断开，close 失败/超时不阻断重连
+            self.logger.debug(f"账户 {account_name} 关闭旧 WS 连接失败: {e}")
 
     async def connect(self, account_name: str):
         """
@@ -835,8 +839,9 @@ class OneBot12Adapter(BaseAdapter):
                     )
                     break
                 if msg.type == WSMessage.TEXT:
+                    # 文本帧可能含 token/敏感内容，只留长度不打印内容
                     self.logger.debug(
-                        f"账户 {account_name} 收到WS文本: {str(msg.data)[:300]}"
+                        f"账户 {account_name} 收到WS文本 (len={len(str(msg.data))})"
                     )
                     asyncio.create_task(self._handle_message(msg.data, account_name))
                 elif msg.type == WSMessage.BINARY:
@@ -865,8 +870,9 @@ class OneBot12Adapter(BaseAdapter):
                 await self.emit_meta(
                     "disconnect", self._get_bot_id(account_name) if account else ""
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                # best-effort：disconnect 元事件发射失败不阻断连接清理
+                self.logger.debug(f"账户 {account_name} 断开时发射 disconnect 元事件失败: {e}")
             self.connections.pop(account_name, None)
 
     async def _handle_message(self, raw_msg: str, account_name: str):
@@ -897,8 +903,8 @@ class OneBot12Adapter(BaseAdapter):
                 if raw_type == "request":
                     _ensure_request_id(data)
 
-# 坑 4：json 卡片段生成可读 alt_message——框架 extract_text 只拼 text 段，
-# 不处理的话上层（触发判定/上下文/文本匹配）对卡片内容完全不可见
+                # json 卡片段无 text 段：生成可读 alt_message 供框架 extract_text
+                # 与上层触发判定/上下文/文本匹配使用；已有 alt_message 时不覆盖
                 try:
                     _msg_segments = data.get("message")
                     if isinstance(_msg_segments, list):
@@ -910,8 +916,9 @@ class OneBot12Adapter(BaseAdapter):
                         _readable = " ".join(t for t in _card_texts if t)
                         if _readable and not str(data.get("alt_message") or "").strip():
                             data["alt_message"] = _readable
-                except Exception:
-                    pass
+                except Exception as e:
+                    # 卡片结构异常软降级：跳过 alt_message 生成，事件照常发射；原始帧可能含敏感内容，不写入日志
+                    self.logger.debug(f"账户 {account_name} json 卡片 alt_message 生成失败（跳过）: {e}")
 
                 if "self" not in data:
                     data["self"] = {}
@@ -929,10 +936,11 @@ class OneBot12Adapter(BaseAdapter):
 
                 await adapter_mgr.emit(data)
 
-        except json.JSONDecodeError:
-            self.logger.error(f"JSON解析失败: {raw_msg}")
+        except json.JSONDecodeError as e:
+            # 原始帧可能含 token/敏感内容，只留长度与解析错误位置
+            self.logger.error(f"账户 {account_name} JSON解析失败 (len={len(raw_msg)}): {e}")
         except Exception as e:
-            self.logger.error(f"消息处理异常: {str(e)}")
+            self.logger.error(f"账户 {account_name} 消息处理异常: {str(e)}")
 
     async def _ws_handler(self, websocket, account_name: str = "default"):
         account = self.accounts.get(account_name)
@@ -965,8 +973,9 @@ class OneBot12Adapter(BaseAdapter):
                 await self.emit_meta(
                     "disconnect", self._get_bot_id(account_name) if account else ""
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                # best-effort：disconnect 元事件发射失败不阻断连接清理
+                self.logger.debug(f"账户 {account_name} 断开时发射 disconnect 元事件失败: {e}")
             if account_name in self.connections:
                 del self.connections[account_name]
 
