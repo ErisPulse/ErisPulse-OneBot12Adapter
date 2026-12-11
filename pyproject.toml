@@ -27,3 +27,6 @@ onebot12 = "OneBot12Adapter:OneBot12Adapter"
 
 [tool.setuptools]
 packages = ["OneBot12Adapter"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
