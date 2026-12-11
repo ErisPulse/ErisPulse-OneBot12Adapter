@@ -22,10 +22,18 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "4.6.5"
+__version__ = "4.6.6"
 
 # 软依赖的框架最低版本（运行时检测，仅提示不强制）
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
+
+# get_supported_actions 返回的动作名：本地应答的元动作。
+# 其余标准动作名原样透传 OB12 服务端，实际支持范围取决于服务端实现，不列入。
+SUPPORTED_ACTIONS = (
+    "get_status",
+    "get_supported_actions",
+    "get_version",
+)
 
 # OneBot12 标准消息段类型与常见扩展段类型（仅用于未知段告警，透传不受限）
 _OB12_SEGMENT_TYPES = {
@@ -288,10 +296,49 @@ class OneBot12Adapter(BaseAdapter):
         1. 所有标准动作（get_self_info/get_user_info/get_group_info 等）由后端原生支持
         2. 平台扩展动作通过 call("action_name", ...) 直接调用
         3. 不支持的动作由后端返回错误，透传即可
+        4. 元动作 get_status/get_version/get_supported_actions 本地应答
         {!--< /tips >!--}
         """
 
-        pass
+        async def get_status(self) -> dict:
+            """获取适配器运行状态（本地账户连接状态）
+
+            :return: 标准响应，data 含 good（任一账户在线）与 bots
+                （每项 self{platform, user_id} 与 online）
+            """
+            ad = self._adapter
+            bots = []
+            for name in ad.accounts:
+                ws = ad.connections.get(name)
+                online = ad._running and ws is not None and not getattr(ws, "closed", False)
+                bots.append({
+                    "self": {"platform": ad.platform, "user_id": ad._bot_ids.get(name, "")},
+                    "online": online,
+                })
+            return ad.make_response(data={"good": any(b["online"] for b in bots), "bots": bots})
+
+        async def get_version(self) -> dict:
+            """获取适配器版本信息（本地应答）
+
+            :return: 标准响应，data 含 impl / version / onebot_version
+            """
+            return self._adapter.make_response(
+                data={
+                    "impl": "ErisPulse-OneBot12Adapter",
+                    "version": __version__,
+                    "onebot_version": "12",
+                }
+            )
+
+        async def get_supported_actions(self) -> dict:
+            """获取支持的动作列表（本地可保证集合）
+
+            仅列本地应答的元动作；其余 OneBot12 标准动作名原样透传服务端，
+            协议期望服务端支持，实际覆盖取决于所连接服务端实现，不列入。
+
+            :return: 标准响应，data 为排序的动作名字符串数组
+            """
+            return self._adapter.make_response(data=list(SUPPORTED_ACTIONS))
 
     class Send(BaseAdapter.Send):
         """
@@ -626,6 +673,20 @@ class OneBot12Adapter(BaseAdapter):
             setattr(account, "bot_id", self_id)
 
     async def call_api(self, endpoint: str, _account_id: str = None, **params):
+        """调用 OneBot12 服务端 API（元动作本地应答 + 动作名透传）
+
+        :param endpoint: 动作名（标准动作或后端扩展动作）
+        :param _account_id: 账户标识（旧参数名，与 params 内 account_id 双兼容）
+        :param params: 动作参数
+        :return: 标准响应结果
+        """
+        # 元动作本地应答（不依赖账户连接）；其余动作名原样透传服务端
+        if endpoint == "get_supported_actions":
+            return self.make_response(data=list(SUPPORTED_ACTIONS))
+        if endpoint == "get_status":
+            return await self.Api.get_status()
+        if endpoint == "get_version":
+            return await self.Api.get_version()
                 # 标准字段 account_id 与旧名 _account_id 双兼容（ApiDSL.Using 传标准名）
         account_id = params.pop("account_id", None) or _account_id
         account_name, account = self._resolve_account(account_id)

@@ -4,6 +4,10 @@
 
 ---
 
+## [4.6.6] - 2026/12/11
+
+- 新增公共 `get_supported_actions`；元动作 `get_status` / `get_version` / `get_supported_actions` 改为适配器本地应答（原透传后端），其余标准动作名仍原样透传、实际支持范围取决于服务端（语义见 platform-features.md）。
+
 ## [4.6.5] - 2026/12/11
 
 ### 修复
