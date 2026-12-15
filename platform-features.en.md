@@ -8,10 +8,10 @@ OneBot12Adapter is built on the OneBot V12 protocol and serves as the baseline p
 
 ## Document Info
 
-- Module version: 4.6.6
+- Module version: 4.6.9
 - Maintainer: ErisPulse
 - Protocol version: OneBot V12
-- Last updated: 2026-12-11
+- Last updated: 2026-12-15
 
 ## Overview
 
